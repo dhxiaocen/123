@@ -1669,6 +1669,11 @@
                                     oninput="saveGlobalLouzi()"
                                     onkeydown="if(event.key==='Enter'){this.blur();}">
                             </div>
+                            <!-- 回撤 / 前进 -->
+                            <div style="display: flex; gap: 8px; margin-top: 8px;">
+                                <button id="szUndoBtn" class="btn btn-secondary" style="flex: 1; padding: 6px 10px; font-size: 13px;" onclick="undoSuanzhang()" disabled>↶ 回撤</button>
+                                <button id="szRedoBtn" class="btn btn-secondary" style="flex: 1; padding: 6px 10px; font-size: 13px;" onclick="redoSuanzhang()" disabled>前进 ↷</button>
+                            </div>
                         </div>
                         <!-- 一键复制按钮 -->
                         <button class="btn btn-primary" style="width: 100%; margin-top: 12px; padding: 8px 16px;" onclick="copyAllSuanzhangResults()">📋 一键复制所有结果</button>
@@ -2040,6 +2045,8 @@ function clearSuanzhangInputs(event) {
     if (globalLouziInput) globalLouziInput.value = '';
     localStorage.removeItem('suanzhangGlobalLouzi');
     console.log('输入框清空完成');
+    // 清空算一条历史，可回撤恢复
+    pushSuanzhangHistory(captureSuanzhangSnapshot());
 }
 
 // 每天午夜后自动清空算账区（保留余和昨，总填入昨）
@@ -2275,6 +2282,7 @@ function addRemark(id) {
     // 更新备注数据
     updateRemarksData(id);
     saveSuanzhangData();
+    pushSuanzhangHistory(captureSuanzhangSnapshot());
 }
 
 // 删除最后一个备注
@@ -2287,6 +2295,7 @@ function removeLastRemark(id) {
         container.removeChild(remarks[remarks.length - 1]);
         updateRemarksData(id);
         saveSuanzhangData();
+        pushSuanzhangHistory(captureSuanzhangSnapshot());
     }
 }
 
@@ -2412,6 +2421,168 @@ function loadSuanzhangData() {
             }
         }
     }
+}
+
+// ===================== 算账区 回撤 / 前进 =====================
+let suanzhangHistory = [];
+let suanzhangHistoryIndex = 0;
+let suanzhangReady = false;       // 初始化完成前不记录历史
+let suanzhangRestoring = false;   // 正在回撤/前进恢复时不记录历史
+const SUANZHANG_HISTORY_MAX = 10; // 内存最多保留的快照数
+const SUANZHANG_HISTORY_KEEP = 6; // 刷新后保留的快照数（含当前，即可回撤 5 步）
+const SUANZHANG_HISTORY_KEY = 'suanzhangHistory';
+
+// 从 DOM 抓取算账区完整状态快照（DOM 为权威来源）
+function captureSuanzhangSnapshot() {
+    const data = {};
+    for (let id = 1; id <= 4; id++) {
+        const module = document.querySelector(`.suanzhang-module[data-id="${id}"]`);
+        if (!module) {
+            data[id] = { n: '', xia: '', hong: '', yu: '', zhifubao: '', remarks: [] };
+            continue;
+        }
+        const remarks = Array.from(module.querySelectorAll('.suanzhang-remarks-container input')).map(i => i.value);
+        data[id] = {
+            n: module.querySelector('.suanzhang-n').value || '',
+            xia: module.querySelector('.suanzhang-xia').value || '',
+            hong: module.querySelector('.suanzhang-hong').value || '',
+            yu: module.querySelector('.suanzhang-yu').value || '',
+            zhifubao: module.querySelector('.suanzhang-zhifubao').value || '',
+            remarks: remarks
+        };
+    }
+    const louziEl = document.getElementById('suanzhangGlobalLouzi');
+    return { data: data, louzi: (louziEl && louziEl.value) ? louziEl.value : '' };
+}
+
+// 把快照渲染到 DOM 与内存，并按现有数据重算结果（回撤/前进/初始化恢复时调用）
+function applySuanzhangSnapshot(snap) {
+    if (!snap || !snap.data) return;
+    suanzhangRestoring = true;
+    try {
+        const data = JSON.parse(JSON.stringify(snap.data));
+        for (let id = 1; id <= 4; id++) {
+            if (!data[id]) data[id] = { n: '', xia: '', hong: '', yu: '', zhifubao: '', remarks: [] };
+            const d = data[id];
+            ['n', 'xia', 'hong', 'yu', 'zhifubao'].forEach(k => {
+                if (d[k] === undefined || d[k] === null) d[k] = '';
+            });
+            d.remarks = Array.isArray(d.remarks) ? d.remarks : [];
+
+            const module = document.querySelector(`.suanzhang-module[data-id="${id}"]`);
+            if (module) {
+                module.querySelector('.suanzhang-n').value = String(d.n);
+                module.querySelector('.suanzhang-xia').value = String(d.xia);
+                module.querySelector('.suanzhang-hong').value = String(d.hong);
+                module.querySelector('.suanzhang-yu').value = String(d.yu);
+                module.querySelector('.suanzhang-zhifubao').value = String(d.zhifubao);
+                // 按现有数据重算总/实（逻辑不变，不触发历史记录）
+                const n = safeEval(d.n), xia = safeEval(d.xia), hong = safeEval(d.hong), yu = safeEval(d.yu);
+                const total = n + xia - hong;
+                const chai = total + yu;
+                module.querySelector('.suanzhang-total').textContent = Number(total.toFixed(1));
+                module.querySelector('.suanzhang-chai').textContent = Number(chai.toFixed(1));
+                // 重建备注输入框
+                const container = module.querySelector('.suanzhang-remarks-container');
+                container.innerHTML = '';
+                d.remarks.forEach(text => {
+                    const remarkDiv = document.createElement('div');
+                    remarkDiv.style.cssText = 'display: flex; align-items: center; gap: 6px; margin-top: 5px;';
+                    remarkDiv.innerHTML = `<input type="text" class="input-xiaomi" style="flex: 1; font-size: 13px; padding: 4px 8px;" placeholder="备注内容">`;
+                    const input = remarkDiv.querySelector('input');
+                    input.value = text;
+                    input.addEventListener('input', saveSuanzhangData);
+                    container.appendChild(remarkDiv);
+                });
+            }
+            suanzhangData[id] = d;
+        }
+        // 全局漏字
+        suanzhangGlobalLouzi = snap.louzi || '';
+        const louziEl = document.getElementById('suanzhangGlobalLouzi');
+        if (louziEl) louziEl.value = suanzhangGlobalLouzi;
+    } finally {
+        suanzhangRestoring = false;
+    }
+    saveSuanzhangData();
+    localStorage.setItem('suanzhangGlobalLouzi', suanzhangGlobalLouzi);
+}
+
+// 推送一条新状态到历史（截断前进分支）
+function pushSuanzhangHistory(snap) {
+    if (!suanzhangReady || suanzhangRestoring) return;
+    suanzhangHistory = suanzhangHistory.slice(0, suanzhangHistoryIndex + 1);
+    suanzhangHistory.push(JSON.parse(JSON.stringify(snap)));
+    if (suanzhangHistory.length > SUANZHANG_HISTORY_MAX) suanzhangHistory.shift();
+    suanzhangHistoryIndex = suanzhangHistory.length - 1;
+    persistSuanzhangHistory();
+    updateUndoRedoButtons();
+}
+
+// 持久化：只保留最近 SUANZHANG_HISTORY_KEEP 条快照
+function persistSuanzhangHistory() {
+    try {
+        const len = suanzhangHistory.length;
+        const start = Math.max(0, len - SUANZHANG_HISTORY_KEEP);
+        const keep = suanzhangHistory.slice(start);
+        let idx = suanzhangHistoryIndex - start;
+        if (idx < 0) idx = 0;
+        if (idx >= keep.length) idx = keep.length - 1;
+        localStorage.setItem(SUANZHANG_HISTORY_KEY, JSON.stringify({ history: keep, index: idx }));
+    } catch (e) { /* 存储失败忽略 */ }
+}
+
+// 初始化历史：优先从 localStorage 恢复，否则以当前状态为起点
+function initSuanzhangHistory() {
+    let restored = false;
+    try {
+        const raw = localStorage.getItem(SUANZHANG_HISTORY_KEY);
+        if (raw) {
+            const obj = JSON.parse(raw);
+            if (obj && Array.isArray(obj.history) && obj.history.length > 0) {
+                suanzhangHistory = obj.history;
+                suanzhangHistoryIndex = Math.min(Math.max(0, obj.index || 0), suanzhangHistory.length - 1);
+                applySuanzhangSnapshot(suanzhangHistory[suanzhangHistoryIndex]);
+                restored = true;
+            }
+        }
+    } catch (e) { /* 忽略损坏数据 */ }
+    if (!restored) {
+        suanzhangHistory = [captureSuanzhangSnapshot()];
+        suanzhangHistoryIndex = 0;
+        persistSuanzhangHistory();
+    }
+    updateUndoRedoButtons();
+}
+
+function updateUndoRedoButtons() {
+    const undo = document.getElementById('szUndoBtn');
+    const redo = document.getElementById('szRedoBtn');
+    if (!undo || !redo) return;
+    const noUndo = suanzhangHistoryIndex <= 0;
+    const noRedo = suanzhangHistoryIndex >= suanzhangHistory.length - 1;
+    undo.disabled = noUndo;
+    redo.disabled = noRedo;
+    undo.style.opacity = noUndo ? 0.45 : 1;
+    redo.style.opacity = noRedo ? 0.45 : 1;
+    undo.style.cursor = noUndo ? 'not-allowed' : 'pointer';
+    redo.style.cursor = noRedo ? 'not-allowed' : 'pointer';
+}
+
+function undoSuanzhang() {
+    if (suanzhangHistoryIndex <= 0) return;
+    suanzhangHistoryIndex--;
+    applySuanzhangSnapshot(suanzhangHistory[suanzhangHistoryIndex]);
+    persistSuanzhangHistory();
+    updateUndoRedoButtons();
+}
+
+function redoSuanzhang() {
+    if (suanzhangHistoryIndex >= suanzhangHistory.length - 1) return;
+    suanzhangHistoryIndex++;
+    applySuanzhangSnapshot(suanzhangHistory[suanzhangHistoryIndex]);
+    persistSuanzhangHistory();
+    updateUndoRedoButtons();
 }
 
 function toggleDisplayMode() {
@@ -6387,6 +6558,33 @@ document.addEventListener('DOMContentLoaded', function() {
     
     // 每天午夜后自动清空算账区（保留余和昨）
     autoClearSuanzhangDaily();
+
+    // 算账区数据载入到内存/DOM（幂等），然后初始化回撤/前进历史
+    loadSuanzhangData();
+    initSuanzhangHistory();
+    suanzhangReady = true;
+    // 算账区输入框：聚焦时记录前态，失焦时若状态变化则记一条历史（每次完成编辑算一条）
+    (function () {
+        const szContainer = document.getElementById('suanzhangOnlyContent');
+        if (!szContainer) return;
+        let szBeforeSnap = null;
+        szContainer.addEventListener('focusin', function (e) {
+            if (!suanzhangReady || suanzhangRestoring) return;
+            if (e.target && e.target.matches && e.target.matches('input')) {
+                szBeforeSnap = captureSuanzhangSnapshot();
+            }
+        });
+        szContainer.addEventListener('focusout', function (e) {
+            if (!suanzhangReady || suanzhangRestoring) return;
+            if (e.target && e.target.matches && e.target.matches('input') && szBeforeSnap) {
+                const after = captureSuanzhangSnapshot();
+                if (JSON.stringify(after) !== JSON.stringify(szBeforeSnap)) {
+                    pushSuanzhangHistory(after);
+                }
+                szBeforeSnap = null;
+            }
+        });
+    })();
 
     // 给算账区昨和余输入框添加自动保存
     const suanzhangModules = document.querySelectorAll('.suanzhang-module');

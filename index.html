@@ -6556,13 +6556,22 @@ document.addEventListener('DOMContentLoaded', function() {
     // 加载全局漏字（DOM 已就绪）
     loadGlobalLouzi();
     
-    // 每天午夜后自动清空算账区（保留余和昨）
-    autoClearSuanzhangDaily();
-
-    // 算账区数据载入到内存/DOM（幂等），然后初始化回撤/前进历史
+    // 先载入算账区数据（幂等），再初始化回撤/前进历史
     loadSuanzhangData();
     initSuanzhangHistory();
     suanzhangReady = true;
+
+    // 每天午夜后自动清空算账区（保留余和昨）
+    // 必须放在数据载入之后，否则读到的是空 DOM，会把总账清成 0
+    autoClearSuanzhangDaily();
+
+    // 页面一直开着也能在过 0 点后自动结算（每 60 秒检查一次 + 切回页面时检查）
+    setInterval(function () {
+        if (document.visibilityState === 'visible') autoClearSuanzhangDaily();
+    }, 60 * 1000);
+    document.addEventListener('visibilitychange', function () {
+        if (document.visibilityState === 'visible') autoClearSuanzhangDaily();
+    });
     // 算账区输入框：聚焦时记录前态，失焦时若状态变化则记一条历史（每次完成编辑算一条）
     (function () {
         const szContainer = document.getElementById('suanzhangOnlyContent');
